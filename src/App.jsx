@@ -3257,6 +3257,26 @@ function Reports({ accounts, balances, invoices, expenses, journal, products }) 
   }, [invoices, fromDate, toDate]);
   const salesByCustomerGrandTotal = salesByCustomer.reduce((s, g) => s + g.total, 0);
 
+  // Sales by Moderator \u2014 pieces sold and amount sold per staff member ("Sales By"), for the selected period
+  const salesByModerator = useMemo(() => {
+    const groups = {};
+    let totalPieces = 0;
+    let totalAmount = 0;
+    invoices.filter((inv) => inRange(inv.date)).forEach((inv) => {
+      const name = inv.salesBy?.trim() || "Unassigned";
+      const pieces = (inv.items || []).reduce((s, it) => s + (Number(it.qty) || 0), 0);
+      const amount = Number(inv.total) || 0;
+      if (!groups[name]) groups[name] = { pieces: 0, amount: 0, invoiceCount: 0 };
+      groups[name].pieces += pieces;
+      groups[name].amount += amount;
+      groups[name].invoiceCount += 1;
+      totalPieces += pieces;
+      totalAmount += amount;
+    });
+    const rows = Object.entries(groups).map(([name, g]) => ({ name, ...g })).sort((a, b) => b.amount - a.amount);
+    return { rows, totalPieces, totalAmount };
+  }, [invoices, fromDate, toDate]);
+
   // Sales by Product Summary \u2014 grouped by product category
   const salesByProduct = useMemo(() => {
     const productMap = {};
@@ -3374,6 +3394,43 @@ function Reports({ accounts, balances, invoices, expenses, journal, products }) 
         <MonthlyCard title="Income Report" subtitle="Actual money received, by month" data={incomeByMonth} tone="credit" />
         <MonthlyCard title="Expense Report" subtitle="Total expenses, by month" data={expenseByMonth} tone="debit" />
       </div>
+
+      <PageHeader title="Sales by Moderator" subtitle={"Pieces sold and amount sold per staff member, for the selected period"} />
+      <Card style={{ marginBottom: 24 }}>
+        {salesByModerator.rows.length === 0 ? <EmptyState text="No sales for this period" /> : (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px,1fr))", gap: 14, marginBottom: 18 }}>
+              <div style={{ padding: 14, background: PALETTE.chip, borderRadius: 12 }}>
+                <div style={{ fontSize: 11.5, color: PALETTE.inkSoft, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 6 }}>Total Pieces Sold</div>
+                <div style={{ fontSize: 20, fontFamily: FONT.mono, fontWeight: 700 }}>{salesByModerator.totalPieces}</div>
+              </div>
+              <div style={{ padding: 14, background: PALETTE.chip, borderRadius: 12 }}>
+                <div style={{ fontSize: 11.5, color: PALETTE.inkSoft, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 6 }}>Total Sales Amount</div>
+                <div style={{ fontSize: 20, fontFamily: FONT.mono, fontWeight: 700, color: PALETTE.credit }}>{fmtMoney(salesByModerator.totalAmount)}</div>
+              </div>
+            </div>
+            <div style={{ overflowX: "auto" }}><table style={{ minWidth: 460 }}>
+              <thead><tr style={{ borderBottom: `1px solid ${PALETTE.line}` }}><Th>Moderator</Th><Th align="right">Invoices</Th><Th align="right">Pieces Sold</Th><Th align="right">Amount Sold</Th></tr></thead>
+              <tbody>
+                {salesByModerator.rows.map((r) => (
+                  <tr key={r.name} className="row-hover" style={{ borderBottom: `1px solid ${PALETTE.line}` }}>
+                    <Td>{r.name}</Td>
+                    <Td align="right" mono>{r.invoiceCount}</Td>
+                    <Td align="right" mono>{r.pieces}</Td>
+                    <Td align="right" mono>{fmtMoney(r.amount)}</Td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr style={{ borderTop: `2px solid ${PALETTE.ink}` }}>
+                <Td style={{ fontWeight: 700 }}>Total</Td>
+                <Td align="right" mono style={{ fontWeight: 700 }}>{salesByModerator.rows.reduce((s, r) => s + r.invoiceCount, 0)}</Td>
+                <Td align="right" mono style={{ fontWeight: 700 }}>{salesByModerator.totalPieces}</Td>
+                <Td align="right" mono style={{ fontWeight: 700 }}>{fmtMoney(salesByModerator.totalAmount)}</Td>
+              </tr></tfoot>
+            </table></div>
+          </>
+        )}
+      </Card>
 
       <PageHeader title="Sales by Customer Summary" subtitle="Invoiced amount grouped by Sales By, then customer" />
       <Card style={{ marginBottom: 24 }}>
