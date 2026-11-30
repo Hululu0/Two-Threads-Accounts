@@ -135,9 +135,9 @@ async function ensureInvoiceFonts() {
     if (document.fonts && document.fonts.load) {
       await Promise.race([
         Promise.all([
-          document.fonts.load('400 12px "Hind Siliguri"', "‡¶Ö‡¶Ü abc"),
-          document.fonts.load('600 12px "Hind Siliguri"', "‡¶Ö‡¶Ü abc"),
-          document.fonts.load('700 12px "Hind Siliguri"', "‡¶Ö‡¶Ü abc"),
+          document.fonts.load('400 12px "Hind Siliguri"', "\u0985\u0986 abc"),
+          document.fonts.load('600 12px "Hind Siliguri"', "\u0985\u0986 abc"),
+          document.fonts.load('700 12px "Hind Siliguri"', "\u0985\u0986 abc"),
         ]),
         new Promise((res) => setTimeout(res, 2500)),
       ]);
@@ -274,7 +274,7 @@ function drawInvoice(ctx, invoice, pageHeight) {
   setFont(8.5);
   const noteText = invoice.note && invoice.note.trim()
     ? invoice.note.trim()
-    : "Thank you for shopping with Two Threads. Please check your items on delivery ‚Äî if anything is missing or damaged, contact us right away so we can help.";
+    : "Thank you for shopping with Two Threads. Please check your items on delivery \u2014 if anything is missing or damaged, contact us right away so we can help.";
   const noteLines = wrap(noteText, 260);
   noteLines.forEach((ln, i) => text(ln, marginX, y + i * 11.5, { color: INK_SOFT }));
 
@@ -306,7 +306,7 @@ function drawInvoice(ctx, invoice, pageHeight) {
     y += 13;
     setFont(8.5);
     invoice.payments.forEach((p) => {
-      text(`${p.date} ‚Äî ${fmtMoney(p.amount)} (${p.method || "Payment"})`, marginX, y, { color: INK_SOFT });
+      text(`${p.date} \u2014 ${fmtMoney(p.amount)} (${p.method || "Payment"})`, marginX, y, { color: INK_SOFT });
       y += 12;
     });
     y += 10;
@@ -2320,7 +2320,7 @@ function ProductSearchAdder({ products, items, onAdd }) {
         <input
           style={{ ...inputStyle, paddingLeft: 34, paddingRight: query ? 34 : 12 }}
           value={query}
-          placeholder={"Search dress to add (name, SKU, category)‚Ä¶"}
+          placeholder={"Search dress to add (name, SKU, category)\u2026"}
           onFocus={() => setOpen(true)}
           onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
           onKeyDown={(e) => {
@@ -2341,7 +2341,7 @@ function ProductSearchAdder({ products, items, onAdd }) {
           boxShadow: "0 12px 32px rgba(0,0,0,0.45)", maxHeight: 320, overflowY: "auto",
         }}>
           <div style={{ padding: "8px 12px", fontSize: 11, color: PALETTE.inkSoft, borderBottom: `1px solid ${PALETTE.line}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-            <span>{"Tap to add ‚Äî tap again for +1 qty"}</span>
+            <span>{"Tap to add \u2014 tap again for +1 qty"}</span>
             <button type="button" className="pin-btn" onClick={() => setOpen(false)} style={{ background: "transparent", color: PALETTE.accent, fontSize: 12, fontWeight: 700, padding: 0 }}>Done</button>
           </div>
           {results.length === 0 ? (
@@ -2349,7 +2349,7 @@ function ProductSearchAdder({ products, items, onAdd }) {
           ) : results.map((p) => {
             const added = qtyInInvoice(p.id);
             const out = Number(p.qty) <= 0;
-            const meta = [p.sku, p.category].filter(Boolean).join(" ¬∑ ");
+            const meta = [p.sku, p.category].filter(Boolean).join(" \u00B7 ");
             return (
               <button
                 key={p.id} type="button" className="row-hover"
@@ -2364,12 +2364,12 @@ function ProductSearchAdder({ products, items, onAdd }) {
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ display: "block", fontSize: 13.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
                   <span style={{ display: "block", fontSize: 11, color: out ? PALETTE.debit : PALETTE.inkSoft }}>
-                    {meta ? `${meta} ¬∑ ` : ""}{p.qty} {p.unit || "pcs"} in stock
+                    {meta ? `${meta} \u00B7 ` : ""}{p.qty} {p.unit || "pcs"} in stock
                   </span>
                 </span>
                 <span style={{ fontFamily: FONT.mono, fontSize: 12.5, whiteSpace: "nowrap" }}>{fmtMoney(p.salePrice)}</span>
                 {added > 0
-                  ? <span style={{ background: PALETTE.accent, color: "#fff", borderRadius: 999, fontSize: 11, fontWeight: 700, padding: "2px 8px", whiteSpace: "nowrap" }}>{`‚úì ${added}`}</span>
+                  ? <span style={{ background: PALETTE.accent, color: "#fff", borderRadius: 999, fontSize: 11, fontWeight: 700, padding: "2px 8px", whiteSpace: "nowrap" }}>{`\u2713 ${added}`}</span>
                   : <Plus size={16} color={PALETTE.accent} />}
               </button>
             );
