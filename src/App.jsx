@@ -1772,6 +1772,23 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState("");
   const [viewingInvoice, setViewingInvoice] = useState(null);
+  // Invoice list search: customer name, phone (any format), or invoice number ("722" finds INV-0722).
+  const [listQuery, setListQuery] = useState("");
+  const filteredInvoices = useMemo(() => {
+    const q = listQuery.trim().toLowerCase();
+    if (!q) return invoices;
+    const qDigits = q.replace(/\D/g, "");
+    return invoices.filter((inv) => {
+      const text = `${inv.number || ""} ${inv.customer || ""} ${inv.phone || ""} ${inv.salesBy || ""}`.toLowerCase();
+      if (text.includes(q)) return true;
+      if (qDigits.length >= 2) {
+        if (String(inv.phone || "").replace(/\D/g, "").includes(qDigits)) return true;
+        const numDigits = String(inv.number || "").replace(/\D/g, "");
+        if (numDigits.includes(qDigits) || String(Number(numDigits)) === String(Number(qDigits))) return true;
+      }
+      return false;
+    });
+  }, [invoices, listQuery]);
 
   useEffect(() => {
     if (!viewingInvoice) return;
@@ -2181,11 +2198,30 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
       )}
 
       <Card>
-        {invoices.length === 0 ? <EmptyState text="No invoices yet" /> : (
+        {invoices.length > 0 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+            <div style={{ position: "relative", flex: "1 1 260px" }}>
+              <Search size={15} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: PALETTE.inkSoft, pointerEvents: "none" }} />
+              <input
+                style={{ ...inputStyle, paddingLeft: 34, paddingRight: listQuery ? 34 : 12 }}
+                value={listQuery}
+                onChange={(e) => setListQuery(e.target.value)}
+                placeholder="Search by name, phone number or invoice no."
+              />
+              {listQuery && (
+                <button type="button" className="pin-btn" onClick={() => setListQuery("")} style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)", background: "transparent", color: PALETTE.inkSoft, padding: 4 }}>
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            {listQuery && <span style={{ fontSize: 12, color: PALETTE.inkSoft }}>{filteredInvoices.length} of {invoices.length}</span>}
+          </div>
+        )}
+        {invoices.length === 0 ? <EmptyState text="No invoices yet" /> : filteredInvoices.length === 0 ? <EmptyState text={`No invoice matches "${listQuery}"`} /> : (
           <div style={{ overflowX: "auto" }}><table style={{ minWidth: 720 }}>
             <thead><tr style={{ borderBottom: `1px solid ${PALETTE.line}` }}><Th>No.</Th><Th>Customer</Th><Th>Phone</Th><Th>Date</Th><Th align="right">Total</Th><Th align="right">Due</Th><Th>Status</Th><Th> </Th></tr></thead>
             <tbody>
-              {invoices.map((inv) => {
+              {filteredInvoices.map((inv) => {
                 const paidTotal = (inv.payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
                 const balanceDue = inv.total - paidTotal;
                 const statusTone = inv.status === "paid" ? "good" : inv.status === "partial" ? "neutral" : "bad";
