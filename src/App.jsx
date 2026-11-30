@@ -1749,6 +1749,10 @@ function Bills({ accounts, products, bills, currentUser, canEdit, onAdd, onMarkP
    Invoices \u2014 items can link to inventory products
 --------------------------------------------------------- */
 
+// New invoices open with 5 empty item rows so several dresses can be entered
+// without pressing "+ Add line" each time. Empty rows are ignored on save.
+const blankInvoiceRows = (n = 5) => Array.from({ length: n }, () => ({ productId: "", desc: "", qty: 1, rate: "" }));
+
 function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, onEdit, onRecordPayment, onEditPayment, onDeletePayment, onDelete, onBulkImport, onQuickAddProduct }) {
   const [open, setOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState(null);
@@ -1759,7 +1763,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
   const [media, setMedia] = useState("Facebook");
   const [date, setDate] = useState(todayStr());
   const [dueDate, setDueDate] = useState(todayStr());
-  const [items, setItems] = useState([{ productId: "", desc: "", qty: 1, rate: "" }]);
+  const [items, setItems] = useState(() => blankInvoiceRows());
   const [discount, setDiscount] = useState("");
   // Delivery charge is always on the form, pre-filled with the last amount used.
   const DELIVERY_KEY = "two-threads-last-delivery-charge";
@@ -1826,7 +1830,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
     setCustomer(inv.customer || ""); setPhone(inv.phone || ""); setAddress(inv.address || "");
     setSalesBy(inv.salesBy || ""); setMedia(inv.media || "Facebook");
     setDate(inv.date || todayStr()); setDueDate(inv.dueDate || todayStr());
-    setItems(inv.items && inv.items.length ? inv.items.map((it) => ({ ...it })) : [{ productId: "", desc: "", qty: 1, rate: "" }]);
+    setItems(inv.items && inv.items.length ? inv.items.map((it) => ({ ...it })) : blankInvoiceRows());
     setDiscount(inv.discount ? String(inv.discount) : "");
     setDeliveryCharge(inv.deliveryCharge ? String(inv.deliveryCharge) : "");
     setNote(inv.note || "");
@@ -1839,7 +1843,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
     setOpen(false);
     setEditingInvoice(null);
     setCustomer(""); setPhone(""); setAddress(""); setSalesBy(""); setMedia("Facebook");
-    setItems([{ productId: "", desc: "", qty: 1, rate: "" }]);
+    setItems(blankInvoiceRows());
     setDiscount(""); setDeliveryCharge(lastDelivery()); setNote(""); setDeposit(""); setDepositAccount("");
   };
 
