@@ -1630,7 +1630,8 @@ function Inventory({ products, currentUser, canEdit, onAdd, onEdit, onDelete, on
                     )}
                   </div>
                   <div style={{ fontFamily: FONT.mono, fontSize: 12.5, color: PALETTE.inkSoft, display: "flex", justifyContent: "space-between" }}>
-                    <span>Cost {fmtMoney(p.costPrice)}</span>
+                    {/* Purchase (cost) price is only for people who can edit inventory; view-only staff see stock and sale price. */}
+                    {canEdit ? <span>Cost {fmtMoney(p.costPrice)}</span> : <span />}
                     <span>Sale {fmtMoney(p.salePrice)}</span>
                   </div>
                 </div>
