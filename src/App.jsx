@@ -1662,11 +1662,7 @@ function Bills({ accounts, products, bills, currentUser, canEdit, onAdd, onMarkP
                 {items.map((it, i) => (
                   <div key={i} style={{ marginBottom: 8 }}>
                     <div className="responsive-grid" style={{ display: "grid", gridTemplateColumns: "1fr 90px 120px 30px", gap: 8 }}>
-                      <select style={inputStyle} value={it.productId} onChange={(e) => { if (e.target.value === "__new__") startQuickAdd(i); else updateItem(i, "productId", e.target.value); }}>
-                        <option value="">Select product</option>
-                        <option value="__new__">+ Add New Product</option>
-                        {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                      </select>
+                      <ProductPicker products={products} value={it.productId} emptyLabel="Select product" onSelect={(id) => updateItem(i, "productId", id)} onAddNew={() => startQuickAdd(i)} />
                       <input style={inputStyle} type="number" placeholder="Qty" value={it.qty} onChange={(e) => updateItem(i, "qty", e.target.value)} />
                       <input style={inputStyle} type="number" placeholder="Cost/unit" value={it.cost} onChange={(e) => updateItem(i, "cost", e.target.value)} />
                       {items.length > 1 && <button type="button" className="pin-btn" onClick={() => setItems(items.filter((_, idx) => idx !== i))} style={{ background: "transparent", color: PALETTE.debit }}><Trash2 size={14} /></button>}
@@ -2094,11 +2090,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
                 return (
                   <div key={i} style={{ padding: "8px 10px", borderTop: `1px solid ${PALETTE.line}` }}>
                     <div className="responsive-grid" style={{ display: "grid", gridTemplateColumns: "160px 1fr 70px 100px 30px", gap: 8 }}>
-                      <select style={inputStyle} value={it.productId} onChange={(e) => { if (e.target.value === "__new__") startQuickAdd(i); else updateItem(i, "productId", e.target.value); }}>
-                        <option value="">Other</option>
-                        <option value="__new__">+ Add New Product</option>
-                        {products.map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
-                      </select>
+                      <ProductPicker products={products} value={it.productId} emptyLabel="Other" onSelect={(id) => updateItem(i, "productId", id)} onAddNew={() => startQuickAdd(i)} />
                       <input style={inputStyle} placeholder="Description" value={it.desc} onChange={(e) => updateItem(i, "desc", e.target.value)} disabled={!!it.productId} />
                       <input style={inputStyle} type="number" placeholder="Qty" value={it.qty} onChange={(e) => updateItem(i, "qty", e.target.value)} />
                       <input style={inputStyle} type="number" placeholder="Rate" value={it.rate} onChange={(e) => updateItem(i, "rate", e.target.value)} />
@@ -2255,6 +2247,117 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
         />
       )}
     </div>
+  );
+}
+
+// Searchable replacement for the per-row product <select>. Opens a list with a
+// search box; the list is position:fixed so the item table's overflow:hidden
+// can't clip it, and it opens upward when there's no room below.
+function ProductPicker({ products, value, onSelect, onAddNew, emptyLabel = "Other" }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [pos, setPos] = useState(null);
+  const btnRef = React.useRef(null);
+  const popRef = React.useRef(null);
+  const inputRef = React.useRef(null);
+  const selected = products.find((p) => p.id === value);
+
+  const place = useCallback(() => {
+    if (!btnRef.current) return;
+    const r = btnRef.current.getBoundingClientRect();
+    const width = Math.min(Math.max(r.width, 300), window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+    const spaceBelow = window.innerHeight - r.bottom;
+    const up = spaceBelow < 340 && r.top > spaceBelow;
+    const maxHeight = Math.max(180, Math.min(360, (up ? r.top : spaceBelow) - 12));
+    setPos(up ? { left, width, bottom: window.innerHeight - r.top + 4, maxHeight } : { left, width, top: r.bottom + 4, maxHeight });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    place();
+    const onDown = (e) => {
+      if (popRef.current && popRef.current.contains(e.target)) return;
+      if (btnRef.current && btnRef.current.contains(e.target)) return;
+      setOpen(false);
+    };
+    const onScroll = (e) => { if (popRef.current && popRef.current.contains(e.target)) return; place(); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("touchstart", onDown);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", place);
+    const t = setTimeout(() => inputRef.current && inputRef.current.focus(), 0);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("touchstart", onDown);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open, place]);
+
+  const results = useMemo(() => {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return products;
+    return products.filter((p) => {
+      const hay = `${p.name || ""} ${p.sku || ""} ${p.category || ""}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+  }, [products, query]);
+
+  const choose = (id) => { setOpen(false); setQuery(""); if (id === "__new__") onAddNew(); else onSelect(id); };
+  const rowStyle = (active) => ({
+    display: "block", width: "100%", textAlign: "left", padding: "9px 12px", border: "none",
+    borderBottom: `1px solid ${PALETTE.line}`, background: active ? PALETTE.accentSoft : "transparent",
+    color: PALETTE.ink, fontSize: 13.5, cursor: "pointer",
+  });
+
+  return (
+    <>
+      <button
+        ref={btnRef} type="button" onClick={() => setOpen((o) => !o)}
+        style={{ ...inputStyle, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, textAlign: "left", cursor: "pointer" }}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: selected ? PALETTE.ink : PALETTE.inkSoft }}>
+          {selected ? selected.name : emptyLabel}
+        </span>
+        <Search size={13} style={{ flexShrink: 0, color: PALETTE.inkSoft }} />
+      </button>
+      {open && pos && (
+        <div ref={popRef} style={{
+          position: "fixed", zIndex: 1000, left: pos.left, width: pos.width,
+          ...(pos.top != null ? { top: pos.top } : { bottom: pos.bottom }),
+          background: PALETTE.cardSolid, border: `1px solid ${PALETTE.line}`, borderRadius: 12,
+          boxShadow: "0 12px 32px rgba(0,0,0,0.5)", display: "flex", flexDirection: "column", maxHeight: pos.maxHeight, overflow: "hidden",
+        }}>
+          <div style={{ padding: 8, borderBottom: `1px solid ${PALETTE.line}` }}>
+            <input
+              ref={inputRef} value={query} onChange={(e) => setQuery(e.target.value)}
+              placeholder={"Search product\u2026"}
+              style={{ ...inputStyle, padding: "8px 10px" }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") { e.preventDefault(); if (results[0]) choose(results[0].id); }
+                if (e.key === "Escape") setOpen(false);
+              }}
+            />
+          </div>
+          <div style={{ overflowY: "auto" }}>
+            {!query && <button type="button" style={rowStyle(!value)} onClick={() => choose("")}>{emptyLabel}</button>}
+            <button type="button" style={{ ...rowStyle(false), color: PALETTE.accent, fontWeight: 600 }} onClick={() => choose("__new__")}>+ Add New Product</button>
+            {results.length === 0 ? (
+              <div style={{ padding: 12, fontSize: 12.5, color: PALETTE.inkSoft }}>{`No product matches "${query}"`}</div>
+            ) : results.map((p) => (
+              <button key={p.id} type="button" style={rowStyle(p.id === value)} onClick={() => choose(p.id)}>
+                <span style={{ display: "block", fontWeight: 600 }}>{p.name}</span>
+                <span style={{ display: "block", fontSize: 11, color: Number(p.qty) <= 0 ? PALETTE.debit : PALETTE.inkSoft }}>
+                  {p.qty} {p.unit || "pcs"} in stock{p.salePrice ? ` \u00B7 ${fmtMoney(p.salePrice)}` : ""}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
