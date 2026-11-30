@@ -108,13 +108,46 @@ function normalSideFor(type) {
   return (type === "asset" || type === "expense") ? "debit" : "credit";
 }
 
-function generateInvoicePDF(invoice) {
-  const doc = new jsPDF({ unit: "pt", format: "a4" });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-  const marginX = 48;
-  let y = 50;
+/* ---------------------------------------------------------
+   Invoice image renderer
+   The invoice is drawn on a <canvas> instead of with jsPDF's text
+   functions: jsPDF's built-in fonts have no Bangla glyphs and it cannot
+   join Bangla conjuncts, so Bangla names/addresses came out garbled.
+   The browser shapes Bangla correctly on a canvas, and the same image
+   is used for both the JPG download and the PDF (image placed on an A4 page).
+--------------------------------------------------------- */
 
+const INVOICE_FONT = `"Hind Siliguri", "Noto Sans Bengali", "Nirmala UI", "Kohinoor Bangla", "Bangla Sangam MN", "Vrinda", "Segoe UI", Arial, sans-serif`;
+const INVOICE_W = 595;   // A4 width in pt
+const INVOICE_H = 842;   // A4 height in pt
+const INVOICE_SCALE = 2.5; // ~1490px wide image, sharp on phones and in print
+
+async function ensureInvoiceFonts() {
+  try {
+    if (!document.getElementById("invoice-bangla-font")) {
+      const link = document.createElement("link");
+      link.id = "invoice-bangla-font";
+      link.rel = "stylesheet";
+      link.href = "https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&display=swap";
+      document.head.appendChild(link);
+      await new Promise((res) => { link.onload = res; link.onerror = res; setTimeout(res, 2500); });
+    }
+    if (document.fonts && document.fonts.load) {
+      await Promise.race([
+        Promise.all([
+          document.fonts.load('400 12px "Hind Siliguri"', "‡¶Ö‡¶Ü abc"),
+          document.fonts.load('600 12px "Hind Siliguri"', "‡¶Ö‡¶Ü abc"),
+          document.fonts.load('700 12px "Hind Siliguri"', "‡¶Ö‡¶Ü abc"),
+        ]),
+        new Promise((res) => setTimeout(res, 2500)),
+      ]);
+    }
+  } catch (e) { /* offline: falls back to the phone/PC's own Bangla font */ }
+}
+
+// Draws the whole invoice on ctx (coordinates in pt) and returns the height used.
+function drawInvoice(ctx, invoice, pageHeight) {
+  const rgb = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
   const INK = [30, 26, 27];
   const INK_SOFT = [120, 112, 113];
   const ACCENT = [200, 50, 75];
@@ -122,70 +155,83 @@ function generateInvoicePDF(invoice) {
   const LINE = [225, 218, 219];
   const ROW_ALT = [250, 246, 247];
 
+  const pageWidth = INVOICE_W;
+  const marginX = 48;
+  let y = 50;
+
+  const setFont = (size, weight = 400) => { ctx.font = `${weight} ${size}px ${INVOICE_FONT}`; };
+  const text = (str, x, yy, { align = "left", color = INK } = {}) => {
+    ctx.fillStyle = rgb(color);
+    ctx.textAlign = align;
+    ctx.fillText(String(str == null ? "" : str), x, yy);
+  };
+  const wrap = (str, maxWidth) => {
+    const out = [];
+    String(str == null ? "" : str).split(/\r?\n/).forEach((para) => {
+      const words = para.split(/\s+/).filter(Boolean);
+      if (words.length === 0) { out.push(""); return; }
+      let line = "";
+      words.forEach((w) => {
+        const test = line ? `${line} ${w}` : w;
+        if (ctx.measureText(test).width <= maxWidth || !line) line = test;
+        else { out.push(line); line = w; }
+      });
+      if (line) out.push(line);
+    });
+    return out;
+  };
+  const hline = (x1, x2, yy, color, width = 1) => {
+    ctx.strokeStyle = rgb(color); ctx.lineWidth = width;
+    ctx.beginPath(); ctx.moveTo(x1, yy); ctx.lineTo(x2, yy); ctx.stroke();
+  };
+  const roundRect = (x, yy, w, h, r, color) => {
+    ctx.fillStyle = rgb(color);
+    ctx.beginPath();
+    ctx.moveTo(x + r, yy); ctx.lineTo(x + w - r, yy); ctx.quadraticCurveTo(x + w, yy, x + w, yy + r);
+    ctx.lineTo(x + w, yy + h - r); ctx.quadraticCurveTo(x + w, yy + h, x + w - r, yy + h);
+    ctx.lineTo(x + r, yy + h); ctx.quadraticCurveTo(x, yy + h, x, yy + h - r);
+    ctx.lineTo(x, yy + r); ctx.quadraticCurveTo(x, yy, x + r, yy);
+    ctx.closePath(); ctx.fill();
+  };
+
   const paidTotal = (invoice.payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const balanceDue = invoice.total - paidTotal;
+  const delivery = Number(invoice.deliveryCharge) || 0;
+  const discount = Number(invoice.discount) || 0;
+  ctx.textBaseline = "alphabetic";
 
   // ---- Header: brand (left) + Invoice number (right) ----
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(16);
-  doc.setTextColor(...INK);
-  doc.text("Two Threads", marginX, y);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(8.5);
-  doc.setTextColor(...INK_SOFT);
-  doc.text("Crafted elegance, made yours", marginX, y + 14);
-
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(15);
-  doc.setTextColor(...ACCENT);
-  doc.text(`Invoice ${invoice.number}`, pageWidth - marginX, y, { align: "right" });
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(8.5);
-  doc.setTextColor(...INK_SOFT);
+  setFont(16, 700); text("Two Threads", marginX, y);
+  setFont(8.5); text("Crafted elegance, made yours", marginX, y + 14, { color: INK_SOFT });
+  setFont(15, 700); text(`Invoice ${invoice.number}`, pageWidth - marginX, y, { align: "right", color: ACCENT });
+  setFont(8.5);
   let metaY = y + 14;
-  if (invoice.media) { doc.text(`Media: ${invoice.media}`, pageWidth - marginX, metaY, { align: "right" }); metaY += 12; }
-  if (invoice.salesBy) { doc.text(`Sales by: ${invoice.salesBy}`, pageWidth - marginX, metaY, { align: "right" }); metaY += 12; }
+  if (invoice.media) { text(`Media: ${invoice.media}`, pageWidth - marginX, metaY, { align: "right", color: INK_SOFT }); metaY += 12; }
+  if (invoice.salesBy) { text(`Sales by: ${invoice.salesBy}`, pageWidth - marginX, metaY, { align: "right", color: INK_SOFT }); metaY += 12; }
 
   y += 40;
-  doc.setDrawColor(...INK);
-  doc.setLineWidth(1.4);
-  doc.line(marginX, y, pageWidth - marginX, y);
-  doc.setLineWidth(1);
+  hline(marginX, pageWidth - marginX, y, INK, 1.4);
   y += 26;
 
   // ---- Bill To ----
   const billToTop = y;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9);
-  doc.setTextColor(...INK_SOFT);
-  doc.text("BILL TO", marginX, y);
+  setFont(9, 700); text("BILL TO", marginX, y, { color: INK_SOFT });
   y += 15;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
-  doc.setTextColor(...INK);
-  doc.text(invoice.customer || "-", marginX, y);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
-  doc.setTextColor(...INK_SOFT);
-  if (invoice.address) { y += 14; doc.text(invoice.address, marginX, y, { maxWidth: 220 }); }
-  if (invoice.phone) { y += 14; doc.text(`Phone: ${invoice.phone}`, marginX, y); }
+  setFont(11, 700);
+  wrap(invoice.customer || "-", 220).forEach((ln, i) => { if (i) y += 14; text(ln, marginX, y); });
+  setFont(9.5);
+  if (invoice.address) wrap(invoice.address, 220).forEach((ln) => { y += 13; text(ln, marginX, y, { color: INK_SOFT }); });
+  if (invoice.phone) { y += 14; text(`Phone: ${invoice.phone}`, marginX, y, { color: INK_SOFT }); }
 
   // ---- Date / Please Pay / Due Date boxes (right side) ----
   const boxW = 96, boxH = 46, boxGap = 6;
-  const boxesRight = pageWidth - marginX;
-  const boxesLeft = boxesRight - (boxW * 3 + boxGap * 2);
+  const boxesLeft = pageWidth - marginX - (boxW * 3 + boxGap * 2);
   const boxY = billToTop - 6;
-
   const drawBox = (x, label, value, filled) => {
-    doc.setFillColor(...(filled ? ACCENT : ACCENT_SOFT));
-    doc.roundedRect(x, boxY, boxW, boxH, 4, 4, "F");
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
-    doc.setTextColor(...(filled ? [255, 255, 255] : ACCENT));
-    doc.text(label, x + boxW / 2, boxY + 15, { align: "center" });
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10.5);
-    doc.text(value, x + boxW / 2, boxY + 32, { align: "center" });
+    roundRect(x, boxY, boxW, boxH, 4, filled ? ACCENT : ACCENT_SOFT);
+    const c = filled ? [255, 255, 255] : ACCENT;
+    setFont(7.5); text(label, x + boxW / 2, boxY + 15, { align: "center", color: c });
+    setFont(10.5, 700); text(value, x + boxW / 2, boxY + 32, { align: "center", color: c });
   };
   drawBox(boxesLeft, "DATE", invoice.date || "-", false);
   drawBox(boxesLeft + boxW + boxGap, "PLEASE PAY", fmtMoney(balanceDue), true);
@@ -194,104 +240,73 @@ function generateInvoicePDF(invoice) {
   y = Math.max(y, boxY + boxH) + 30;
 
   // ---- Items table ----
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(...INK_SOFT);
-  doc.text("DESCRIPTION", marginX, y);
-  doc.text("QTY", pageWidth - marginX - 190, y, { align: "right" });
-  doc.text("RATE", pageWidth - marginX - 100, y, { align: "right" });
-  doc.text("AMOUNT", pageWidth - marginX, y, { align: "right" });
+  setFont(8.5, 700);
+  text("DESCRIPTION", marginX, y, { color: INK_SOFT });
+  text("QTY", pageWidth - marginX - 190, y, { align: "right", color: INK_SOFT });
+  text("RATE", pageWidth - marginX - 100, y, { align: "right", color: INK_SOFT });
+  text("AMOUNT", pageWidth - marginX, y, { align: "right", color: INK_SOFT });
   y += 8;
-  doc.setDrawColor(...INK);
-  doc.line(marginX, y, pageWidth - marginX, y);
+  hline(marginX, pageWidth - marginX, y, INK);
   y += 6;
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(10);
+  setFont(10);
+  const descWidth = pageWidth - marginX * 2 - 230;
   (invoice.items || []).forEach((it, idx) => {
-    const rowY = y + 17;
-    if (idx % 2 === 1) {
-      doc.setFillColor(...ROW_ALT);
-      doc.rect(marginX, y, pageWidth - marginX * 2, 24, "F");
-    }
-    doc.setTextColor(...INK);
-    doc.text(String(it.desc || ""), marginX, rowY - 3, { maxWidth: pageWidth - marginX * 2 - 220 });
-    doc.text(String(it.qty), pageWidth - marginX - 190, rowY - 3, { align: "right" });
-    doc.text(fmtMoney(it.rate), pageWidth - marginX - 100, rowY - 3, { align: "right" });
-    doc.text(fmtMoney((Number(it.qty) || 0) * (Number(it.rate) || 0)), pageWidth - marginX, rowY - 3, { align: "right" });
-    y += 24;
+    setFont(10);
+    const lines = wrap(it.desc || "", descWidth);
+    const rowH = Math.max(24, 11 + lines.length * 13);
+    if (idx % 2 === 1) { ctx.fillStyle = rgb(ROW_ALT); ctx.fillRect(marginX, y, pageWidth - marginX * 2, rowH); }
+    const firstY = y + 14;
+    lines.forEach((ln, i) => text(ln, marginX, firstY + i * 13));
+    text(String(it.qty), pageWidth - marginX - 190, firstY, { align: "right" });
+    text(fmtMoney(it.rate), pageWidth - marginX - 100, firstY, { align: "right" });
+    text(fmtMoney((Number(it.qty) || 0) * (Number(it.rate) || 0)), pageWidth - marginX, firstY, { align: "right" });
+    y += rowH;
   });
   y += 4;
-  doc.setDrawColor(...LINE);
-  doc.line(marginX, y, pageWidth - marginX, y);
+  hline(marginX, pageWidth - marginX, y, LINE);
   y += 26;
 
   // ---- Note (left) + Summary (right), side by side ----
   const noteTop = y;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9);
-  doc.setTextColor(...INK);
-  doc.text("Dear Customer,", marginX, y);
+  setFont(9, 700); text("Dear Customer,", marginX, y);
   y += 13;
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(8.5);
-  doc.setTextColor(...INK_SOFT);
+  setFont(8.5);
   const noteText = invoice.note && invoice.note.trim()
     ? invoice.note.trim()
-    : "Thank you for shopping with Two Threads. Please check your items on delivery \u2014 if anything is missing or damaged, contact us right away so we can help.";
-  const noteLines = doc.splitTextToSize(noteText, 260);
-  doc.text(noteLines, marginX, y);
+    : "Thank you for shopping with Two Threads. Please check your items on delivery ‚Äî if anything is missing or damaged, contact us right away so we can help.";
+  const noteLines = wrap(noteText, 260);
+  noteLines.forEach((ln, i) => text(ln, marginX, y + i * 11.5, { color: INK_SOFT }));
 
   let sy = noteTop;
   const summaryX = pageWidth - marginX - 190;
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(10);
-  if (invoice.discount > 0) {
-    doc.setTextColor(...INK_SOFT);
-    doc.text("Subtotal", summaryX, sy);
-    doc.setTextColor(...INK);
-    doc.text(fmtMoney(invoice.subtotal != null ? invoice.subtotal : invoice.total), pageWidth - marginX, sy, { align: "right" });
+  const sumRow = (label, value, valueColor = INK) => {
+    setFont(10);
+    text(label, summaryX, sy, { color: INK_SOFT });
+    text(value, pageWidth - marginX, sy, { align: "right", color: valueColor });
     sy += 17;
-    doc.setTextColor(...INK_SOFT);
-    doc.text("Discount", summaryX, sy);
-    doc.setTextColor(...INK);
-    doc.text(`-${fmtMoney(invoice.discount)}`, pageWidth - marginX, sy, { align: "right" });
-    sy += 17;
+  };
+  if (discount > 0 || delivery > 0) {
+    const sub = invoice.subtotal != null ? invoice.subtotal : invoice.total + discount - delivery;
+    sumRow("Subtotal", fmtMoney(sub));
+    if (discount > 0) sumRow("Discount", `-${fmtMoney(discount)}`);
+    if (delivery > 0) sumRow("Delivery Charge", fmtMoney(delivery));
   }
-  doc.setTextColor(...INK_SOFT);
-  doc.text("Total", summaryX, sy);
-  doc.setTextColor(...INK);
-  doc.text(fmtMoney(invoice.total), pageWidth - marginX, sy, { align: "right" });
-  sy += 17;
-  if (paidTotal > 0) {
-    doc.setTextColor(...INK_SOFT);
-    doc.text("Deposit / Paid", summaryX, sy);
-    doc.setTextColor(...INK);
-    doc.text(fmtMoney(paidTotal), pageWidth - marginX, sy, { align: "right" });
-    sy += 17;
-  }
+  sumRow("Total", fmtMoney(invoice.total));
+  if (paidTotal > 0) sumRow("Deposit / Paid", fmtMoney(paidTotal));
   sy += 4;
-  doc.setDrawColor(...LINE);
-  doc.line(summaryX - 10, sy - 12, pageWidth - marginX, sy - 12);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.setTextColor(...ACCENT);
-  doc.text("TOTAL DUE", summaryX, sy);
-  doc.setFontSize(15);
-  doc.text(fmtMoney(balanceDue), pageWidth - marginX, sy + 18, { align: "right" });
+  hline(summaryX - 10, pageWidth - marginX, sy - 12, LINE);
+  setFont(9.5, 700); text("TOTAL DUE", summaryX, sy, { color: ACCENT });
+  setFont(15, 700); text(fmtMoney(balanceDue), pageWidth - marginX, sy + 18, { align: "right", color: ACCENT });
 
-  y = Math.max(noteTop + 13 + noteLines.length * 11, sy + 30) + 20;
+  y = Math.max(noteTop + 13 + noteLines.length * 11.5, sy + 30) + 20;
 
   if ((invoice.payments || []).length > 0) {
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(8.5);
-    doc.setTextColor(...INK_SOFT);
-    doc.text("PAYMENT HISTORY", marginX, y);
+    setFont(8.5, 700); text("PAYMENT HISTORY", marginX, y, { color: INK_SOFT });
     y += 13;
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
+    setFont(8.5);
     invoice.payments.forEach((p) => {
-      doc.text(`${p.date} \u2014 ${fmtMoney(p.amount)} (${p.method || "Payment"})`, marginX, y);
+      text(`${p.date} ‚Äî ${fmtMoney(p.amount)} (${p.method || "Payment"})`, marginX, y, { color: INK_SOFT });
       y += 12;
     });
     y += 10;
@@ -299,22 +314,57 @@ function generateInvoicePDF(invoice) {
 
   // ---- Footer ----
   const footerY = Math.max(y + 30, pageHeight - 90);
-  doc.setDrawColor(...LINE);
-  doc.line(marginX, footerY, pageWidth - marginX, footerY);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(10);
-  doc.setTextColor(...ACCENT);
-  doc.text("Thank you for your order!", marginX, footerY + 22);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(8);
-  doc.setTextColor(...INK_SOFT);
-  doc.text("Two Threads", marginX, footerY + 36);
+  hline(marginX, pageWidth - marginX, footerY, LINE);
+  setFont(10, 700); text("Thank you for your order!", marginX, footerY + 22, { color: ACCENT });
+  setFont(8); text("Two Threads", marginX, footerY + 36, { color: INK_SOFT });
+  hline(pageWidth - marginX - 150, pageWidth - marginX, footerY + 32, INK_SOFT);
+  text("Customer Signature", pageWidth - marginX - 150, footerY + 44, { color: INK_SOFT });
 
-  doc.setDrawColor(...INK_SOFT);
-  doc.line(pageWidth - marginX - 150, footerY + 32, pageWidth - marginX, footerY + 32);
-  doc.text("Customer Signature", pageWidth - marginX - 150, footerY + 44);
+  return footerY + 70;
+}
 
-  doc.save(`${invoice.number}.pdf`);
+async function renderInvoiceCanvas(invoice) {
+  await ensureInvoiceFonts();
+  // Pass 1: measure how tall the invoice is (long item lists grow past one A4 page).
+  const probe = document.createElement("canvas").getContext("2d");
+  const usedHeight = drawInvoice(probe, invoice, INVOICE_H);
+  const height = Math.max(INVOICE_H, Math.ceil(usedHeight));
+  // Pass 2: draw for real.
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(INVOICE_W * INVOICE_SCALE);
+  canvas.height = Math.round(height * INVOICE_SCALE);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(INVOICE_SCALE, INVOICE_SCALE);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, INVOICE_W, height);
+  drawInvoice(ctx, invoice, height);
+  return { canvas, height };
+}
+
+function invoiceFileName(invoice, ext) {
+  const who = String(invoice.customer || "").trim().replace(/[\\/:*?"<>|]+/g, "").slice(0, 40);
+  return `${invoice.number}${who ? ` - ${who}` : ""}.${ext}`;
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function generateInvoicePDF(invoice) {
+  const { canvas, height } = await renderInvoiceCanvas(invoice);
+  const doc = new jsPDF({ unit: "pt", format: height > INVOICE_H ? [INVOICE_W, height] : "a4" });
+  doc.addImage(canvas.toDataURL("image/jpeg", 0.95), "JPEG", 0, 0, INVOICE_W, height);
+  doc.save(invoiceFileName(invoice, "pdf"));
+}
+
+async function downloadInvoiceJPG(invoice) {
+  const { canvas } = await renderInvoiceCanvas(invoice);
+  const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.92));
+  if (blob) triggerDownload(blob, invoiceFileName(invoice, "jpg"));
 }
 
 function colorFor(seed) {
@@ -437,6 +487,7 @@ function GlobalStyles() {
         }
         .app-main { padding: 18px 16px !important; width: 100%; max-width: 100vw; box-sizing: border-box; }
         .responsive-grid { grid-template-columns: 1fr !important; }
+        .items-head { display: none !important; }
         .responsive-form-row { grid-template-columns: 1fr !important; }
         table { min-width: 560px; }
       }
@@ -1710,6 +1761,10 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
   const [dueDate, setDueDate] = useState(todayStr());
   const [items, setItems] = useState([{ productId: "", desc: "", qty: 1, rate: "" }]);
   const [discount, setDiscount] = useState("");
+  // Delivery charge is always on the form, pre-filled with the last amount used.
+  const DELIVERY_KEY = "two-threads-last-delivery-charge";
+  const lastDelivery = () => { try { return localStorage.getItem(DELIVERY_KEY) || ""; } catch (e) { return ""; } };
+  const [deliveryCharge, setDeliveryCharge] = useState(lastDelivery);
   const [note, setNote] = useState("");
   const [deposit, setDeposit] = useState("");
   const [depositAccount, setDepositAccount] = useState("");
@@ -1733,7 +1788,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
   const cashAccounts = accounts.filter((a) => a.type === "asset" && a.name !== "Accounts Receivable" && a.name !== "Inventory");
 
   const subtotal = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.rate) || 0), 0);
-  const total = Math.max(subtotal - (Number(discount) || 0), 0);
+  const total = Math.max(subtotal - (Number(discount) || 0) + (Number(deliveryCharge) || 0), 0);
 
   const updateItem = (i, field, value) => {
     const next = [...items];
@@ -1773,6 +1828,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
     setDate(inv.date || todayStr()); setDueDate(inv.dueDate || todayStr());
     setItems(inv.items && inv.items.length ? inv.items.map((it) => ({ ...it })) : [{ productId: "", desc: "", qty: 1, rate: "" }]);
     setDiscount(inv.discount ? String(inv.discount) : "");
+    setDeliveryCharge(inv.deliveryCharge ? String(inv.deliveryCharge) : "");
     setNote(inv.note || "");
     setDeposit(""); setDepositAccount("");
     setOpen(true);
@@ -1784,7 +1840,24 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
     setEditingInvoice(null);
     setCustomer(""); setPhone(""); setAddress(""); setSalesBy(""); setMedia("Facebook");
     setItems([{ productId: "", desc: "", qty: 1, rate: "" }]);
-    setDiscount(""); setNote(""); setDeposit(""); setDepositAccount("");
+    setDiscount(""); setDeliveryCharge(lastDelivery()); setNote(""); setDeposit(""); setDepositAccount("");
+  };
+
+  // Adds a product from the search box: +1 qty if it's already on the invoice,
+  // otherwise fills the first blank line or appends a new one.
+  const addProductLine = (p) => {
+    setItems((prev) => {
+      const existing = prev.findIndex((it) => it.productId === p.id);
+      if (existing >= 0) {
+        const next = [...prev];
+        next[existing] = { ...next[existing], qty: (Number(next[existing].qty) || 0) + 1 };
+        return next;
+      }
+      const line = { productId: p.id, desc: p.name, qty: 1, rate: p.salePrice || "" };
+      const blank = prev.findIndex((it) => !it.productId && !String(it.desc || "").trim() && !String(it.rate || "").trim());
+      if (blank >= 0) { const next = [...prev]; next[blank] = line; return next; }
+      return [...prev, line];
+    });
   };
 
   const buildCogs = (cleanItems) => {
@@ -1811,7 +1884,10 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
     e.preventDefault();
     if (!customer.trim() || total <= 0) return;
     const cleanItems = items.filter((it) => it.desc.trim() && (Number(it.qty) || 0) > 0);
+    if (cleanItems.length === 0) return;
     const discountAmt = Number(discount) || 0;
+    const deliveryAmt = Number(deliveryCharge) || 0;
+    try { localStorage.setItem(DELIVERY_KEY, deliveryAmt > 0 ? String(deliveryAmt) : ""); } catch (err) { /* ignore */ }
 
     if (editingInvoice) {
       const { lines, qtyChanges: newQtyChanges } = buildCogs(cleanItems);
@@ -1819,7 +1895,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
       const cogsJournalEntry = lines.length > 0 ? { date, memo: `COGS \u2014 Invoice ${editingInvoice.number}`, lines, source: "invoice-cogs" } : null;
       const updatedInvoice = {
         customer: customer.trim(), phone: phone.trim(), address: address.trim(), salesBy: salesBy.trim(), media,
-        date, dueDate, items: cleanItems, subtotal, discount: discountAmt, total, note: note.trim(),
+        date, dueDate, items: cleanItems, subtotal, discount: discountAmt, deliveryCharge: deliveryAmt, total, note: note.trim(),
       };
       onEdit(editingInvoice.id, updatedInvoice, cogsJournalEntry, oldQtyChanges, newQtyChanges);
       cancelForm();
@@ -1829,7 +1905,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
     const number = `INV-${String(invoices.length + 1).padStart(4, "0")}`;
     const invoice = {
       number, customer: customer.trim(), phone: phone.trim(), address: address.trim(), salesBy: salesBy.trim(), media,
-      date, dueDate, items: cleanItems, subtotal, discount: discountAmt, total, note: note.trim(), payments: [], status: "unpaid",
+      date, dueDate, items: cleanItems, subtotal, discount: discountAmt, deliveryCharge: deliveryAmt, total, note: note.trim(), payments: [], status: "unpaid",
     };
     const { lines, qtyChanges } = buildCogs(cleanItems);
     const cogsJournalEntry = lines.length > 0 ? { date, memo: `COGS \u2014 Invoice ${number}`, lines, source: "invoice-cogs" } : null;
@@ -2003,8 +2079,9 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
             </Card>
 
             <div style={{ fontSize: 11, color: PALETTE.inkSoft, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 8 }}>Products / Services</div>
+            <ProductSearchAdder products={products} items={items} onAdd={addProductLine} />
             <div style={{ border: `1px solid ${PALETTE.line}`, borderRadius: 12, overflow: "hidden", marginBottom: 14 }}>
-              <div className="responsive-grid" style={{ display: "grid", gridTemplateColumns: "160px 1fr 70px 100px 30px", gap: 8, padding: "8px 10px", background: PALETTE.chip, fontSize: 10.5, fontWeight: 700, color: PALETTE.inkSoft, textTransform: "uppercase", letterSpacing: 0.3 }}>
+              <div className="responsive-grid items-head" style={{ display: "grid", gridTemplateColumns: "160px 1fr 70px 100px 30px", gap: 8, padding: "8px 10px", background: PALETTE.chip, fontSize: 10.5, fontWeight: 700, color: PALETTE.inkSoft, textTransform: "uppercase", letterSpacing: 0.3 }}>
                 <span>Product</span><span>Description</span><span>Qty</span><span>Rate</span><span></span>
               </div>
               {items.map((it, i) => {
@@ -2069,6 +2146,10 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8 }}>
                   <label style={{ fontSize: 13, color: PALETTE.inkSoft }}>Discount</label>
                   <input style={{ ...inputStyle, width: 110, padding: "6px 8px", textAlign: "right" }} type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" />
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8 }}>
+                  <label style={{ fontSize: 13, color: PALETTE.ink, fontWeight: 600 }}>Delivery Charge</label>
+                  <input style={{ ...inputStyle, width: 110, padding: "6px 8px", textAlign: "right", borderColor: PALETTE.accent }} type="number" value={deliveryCharge} onChange={(e) => setDeliveryCharge(e.target.value)} placeholder="0" />
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: `1px solid ${PALETTE.line}`, paddingTop: 8, marginBottom: 8 }}>
                   <span style={{ fontSize: 15, fontWeight: 700 }}>Total</span>
@@ -2168,6 +2249,132 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
             setPayingInvoice(null);
           }}
         />
+      )}
+    </div>
+  );
+}
+
+function InvoiceDownloadButtons({ invoice }) {
+  const [busy, setBusy] = useState("");
+  const run = async (kind) => {
+    if (busy) return;
+    setBusy(kind);
+    try {
+      if (kind === "jpg") await downloadInvoiceJPG(invoice);
+      else await generateInvoicePDF(invoice);
+    } catch (e) {
+      window.alert("Could not create the invoice file. Please try again.");
+    } finally {
+      setBusy("");
+    }
+  };
+  const btn = (primary) => ({
+    flex: 1, justifyContent: "center", display: "flex", alignItems: "center", gap: 6,
+    background: primary ? PALETTE.accent : "rgba(255,255,255,0.08)", color: primary ? "#fff" : PALETTE.ink,
+    border: `1px solid ${primary ? PALETTE.accent : PALETTE.line}`,
+    padding: "12px 0", borderRadius: 999, fontSize: 13.5, fontWeight: 600,
+  });
+  const icon = (kind) => busy === kind ? <Loader2 size={16} style={{ animation: "spin 1s linear infinite" }} /> : <Download size={16} />;
+  return (
+    <div style={{ display: "flex", gap: 8 }}>
+      <button type="button" className="pin-btn" onClick={() => run("jpg")} disabled={!!busy} style={btn(true)}>
+        {icon("jpg")} Download JPG
+      </button>
+      <button type="button" className="pin-btn" onClick={() => run("pdf")} disabled={!!busy} style={btn(false)}>
+        {icon("pdf")} Download PDF
+      </button>
+    </div>
+  );
+}
+
+// Search box for the invoice form: type part of a dress name / SKU / category,
+// tap results to add them. The list stays open so several dresses can be added
+// in one go; tapping the same dress again adds +1 qty.
+function ProductSearchAdder({ products, items, onAdd }) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const boxRef = React.useRef(null);
+
+  useEffect(() => {
+    const onDown = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("touchstart", onDown);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("touchstart", onDown); };
+  }, []);
+
+  const results = useMemo(() => {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = terms.length === 0 ? products : products.filter((p) => {
+      const hay = `${p.name || ""} ${p.sku || ""} ${p.category || ""}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+    return list.slice(0, 40);
+  }, [products, query]);
+
+  const qtyInInvoice = (id) => items.filter((it) => it.productId === id).reduce((s, it) => s + (Number(it.qty) || 0), 0);
+
+  return (
+    <div ref={boxRef} style={{ position: "relative", marginBottom: 10 }}>
+      <div style={{ position: "relative" }}>
+        <Search size={15} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: PALETTE.inkSoft, pointerEvents: "none" }} />
+        <input
+          style={{ ...inputStyle, paddingLeft: 34, paddingRight: query ? 34 : 12 }}
+          value={query}
+          placeholder={"Search dress to add (name, SKU, category)‚Ä¶"}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") { e.preventDefault(); if (results[0]) onAdd(results[0]); }
+            if (e.key === "Escape") setOpen(false);
+          }}
+        />
+        {query && (
+          <button type="button" className="pin-btn" onClick={() => setQuery("")} style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)", background: "transparent", color: PALETTE.inkSoft, padding: 4 }}>
+            <X size={14} />
+          </button>
+        )}
+      </div>
+      {open && (
+        <div style={{
+          position: "absolute", left: 0, right: 0, top: "calc(100% + 4px)", zIndex: 30,
+          background: PALETTE.cardSolid, border: `1px solid ${PALETTE.line}`, borderRadius: 12,
+          boxShadow: "0 12px 32px rgba(0,0,0,0.45)", maxHeight: 320, overflowY: "auto",
+        }}>
+          <div style={{ padding: "8px 12px", fontSize: 11, color: PALETTE.inkSoft, borderBottom: `1px solid ${PALETTE.line}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span>{"Tap to add ‚Äî tap again for +1 qty"}</span>
+            <button type="button" className="pin-btn" onClick={() => setOpen(false)} style={{ background: "transparent", color: PALETTE.accent, fontSize: 12, fontWeight: 700, padding: 0 }}>Done</button>
+          </div>
+          {results.length === 0 ? (
+            <div style={{ padding: 14, fontSize: 12.5, color: PALETTE.inkSoft }}>{products.length === 0 ? "No products yet" : `No product matches "${query}"`}</div>
+          ) : results.map((p) => {
+            const added = qtyInInvoice(p.id);
+            const out = Number(p.qty) <= 0;
+            const meta = [p.sku, p.category].filter(Boolean).join(" ¬∑ ");
+            return (
+              <button
+                key={p.id} type="button" className="row-hover"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onAdd(p)}
+                style={{
+                  display: "flex", width: "100%", alignItems: "center", gap: 10, textAlign: "left",
+                  padding: "9px 12px", background: added ? PALETTE.accentSoft : "transparent",
+                  border: "none", borderBottom: `1px solid ${PALETTE.line}`, color: PALETTE.ink, cursor: "pointer",
+                }}
+              >
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 13.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+                  <span style={{ display: "block", fontSize: 11, color: out ? PALETTE.debit : PALETTE.inkSoft }}>
+                    {meta ? `${meta} ¬∑ ` : ""}{p.qty} {p.unit || "pcs"} in stock
+                  </span>
+                </span>
+                <span style={{ fontFamily: FONT.mono, fontSize: 12.5, whiteSpace: "nowrap" }}>{fmtMoney(p.salePrice)}</span>
+                {added > 0
+                  ? <span style={{ background: PALETTE.accent, color: "#fff", borderRadius: 999, fontSize: 11, fontWeight: 700, padding: "2px 8px", whiteSpace: "nowrap" }}>{`‚úì ${added}`}</span>
+                  : <Plus size={16} color={PALETTE.accent} />}
+              </button>
+            );
+          })}
+        </div>
       )}
     </div>
   );
@@ -2298,10 +2505,11 @@ function InvoiceDetailModal({ invoice, accounts, onClose, onEdit, onReceivePayme
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-end", marginBottom: 18 }}>
-          {invoice.discount > 0 ? (
+          {(invoice.discount > 0 || invoice.deliveryCharge > 0) ? (
             <>
               <div style={{ fontSize: 13, color: PALETTE.inkSoft }}>Subtotal: <span style={{ fontFamily: FONT.mono, color: PALETTE.ink }}>{fmtMoney(invoice.subtotal != null ? invoice.subtotal : invoice.total)}</span></div>
-              <div style={{ fontSize: 13, color: PALETTE.inkSoft }}>Discount: <span style={{ fontFamily: FONT.mono, color: PALETTE.debit }}>-{fmtMoney(invoice.discount)}</span></div>
+              {invoice.discount > 0 && <div style={{ fontSize: 13, color: PALETTE.inkSoft }}>Discount: <span style={{ fontFamily: FONT.mono, color: PALETTE.debit }}>-{fmtMoney(invoice.discount)}</span></div>}
+              {invoice.deliveryCharge > 0 && <div style={{ fontSize: 13, color: PALETTE.inkSoft }}>Delivery Charge: <span style={{ fontFamily: FONT.mono, color: PALETTE.ink }}>{fmtMoney(invoice.deliveryCharge)}</span></div>}
             </>
           ) : null}
           <div style={{ fontSize: 14, color: PALETTE.inkSoft }}>Total: <span style={{ fontFamily: FONT.mono, color: PALETTE.ink }}>{fmtMoney(invoice.total)}</span></div>
@@ -2361,16 +2569,7 @@ function InvoiceDetailModal({ invoice, accounts, onClose, onEdit, onReceivePayme
             Receive Payment
           </PrimaryButton>
         )}
-        <button
-          type="button" className="pin-btn" onClick={() => generateInvoicePDF(invoice)}
-          style={{
-            width: "100%", justifyContent: "center", display: "flex", alignItems: "center", gap: 6,
-            background: "rgba(255,255,255,0.08)", color: PALETTE.ink, border: `1px solid ${PALETTE.line}`,
-            padding: "12px 0", borderRadius: 999, fontSize: 13.5, fontWeight: 600,
-          }}
-        >
-          <Download size={16} /> Download PDF
-        </button>
+        <InvoiceDownloadButtons invoice={invoice} />
       </div>
     </div>
   );
