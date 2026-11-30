@@ -1765,6 +1765,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
   const DELIVERY_KEY = "two-threads-last-delivery-charge";
   const lastDelivery = () => { try { return localStorage.getItem(DELIVERY_KEY) || ""; } catch (e) { return ""; } };
   const [deliveryCharge, setDeliveryCharge] = useState(lastDelivery);
+  const [formError, setFormError] = useState("");
   const [note, setNote] = useState("");
   const [deposit, setDeposit] = useState("");
   const [depositAccount, setDepositAccount] = useState("");
@@ -1857,6 +1858,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
     setEditingInvoice(null);
     setCustomer(""); setPhone(""); setAddress(""); setSalesBy(""); setMedia("Facebook");
     setItems(blankInvoiceRows());
+    setFormError("");
     setDiscount(""); setDeliveryCharge(lastDelivery()); setNote(""); setDeposit(""); setDepositAccount("");
   };
 
@@ -1899,9 +1901,18 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
 
   const submit = (e) => {
     e.preventDefault();
-    if (!customer.trim() || total <= 0) return;
-    const cleanItems = items.filter((it) => it.desc.trim() && (Number(it.qty) || 0) > 0);
-    if (cleanItems.length === 0) return;
+    // Say what's missing instead of silently doing nothing.
+    const hasDesc = (it) => String(it.desc || "").trim() !== "";
+    const missingDesc = items.findIndex((it) => !hasDesc(it) && String(it.rate == null ? "" : it.rate).trim() !== "");
+    const cleanItems = items.filter((it) => hasDesc(it) && (Number(it.qty) || 0) > 0);
+    let problem = "";
+    if (!customer.trim()) problem = "Customer name is missing.";
+    else if (missingDesc >= 0) problem = `Row ${missingDesc + 1} has a rate but no product / description. Pick a product or type a description.`;
+    else if (cleanItems.length === 0) problem = "Add at least one product (pick a product, or type a description with qty and rate).";
+    else if (subtotal <= 0) problem = "Rate is empty or 0 \u2014 enter the price for the product(s).";
+    else if (total <= 0) problem = "Total is 0 \u2014 check the discount.";
+    setFormError(problem);
+    if (problem) return;
     const discountAmt = Number(discount) || 0;
     const deliveryAmt = Number(deliveryCharge) || 0;
     try { localStorage.setItem(DELIVERY_KEY, deliveryAmt > 0 ? String(deliveryAmt) : ""); } catch (err) { /* ignore */ }
@@ -2190,7 +2201,12 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
               </Card>
             </div>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 16 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 16 }}>
+              {formError && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, color: PALETTE.debit, fontSize: 13, fontWeight: 600, marginRight: 12, maxWidth: 420 }}>
+                  <AlertCircle size={16} style={{ flexShrink: 0 }} /> {formError}
+                </div>
+              )}
               <PrimaryButton type="submit">{editingInvoice ? "Save Changes" : "Create Invoice"}</PrimaryButton>
             </div>
           </form>
