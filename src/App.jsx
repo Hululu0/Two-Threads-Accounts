@@ -386,6 +386,28 @@ async function storageGet(key, fallback) {
     return data.value;
   } catch (e) { console.error("storage get failed", key, e); return fallback; }
 }
+// Several people use the app at once and each list is stored as ONE value, so a
+// plain save would replace the server's list with this browser's (possibly old)
+// copy and wipe out anything others added meanwhile. mergeById applies only what
+// THIS save changed (added / edited / removed ids, relative to what this screen
+// had) on top of the server's latest list.
+function mergeById(base, next, fresh) {
+  const baseMap = new Map(base.map((x) => [x.id, x]));
+  const nextIds = new Set(next.map((x) => x.id));
+  const removed = new Set(base.filter((x) => !nextIds.has(x.id)).map((x) => x.id));
+  const changed = new Map(next.filter((x) => baseMap.has(x.id) && baseMap.get(x.id) !== x).map((x) => [x.id, x]));
+  const freshIds = new Set(fresh.map((x) => x.id));
+  const added = next.filter((x) => !baseMap.has(x.id) && !freshIds.has(x.id));
+  const kept = fresh.filter((x) => !removed.has(x.id)).map((x) => changed.get(x.id) || x);
+  return [...added, ...kept];
+}
+function invoiceNumberValue(num) { return parseInt(String(num || "").replace(/\D/g, ""), 10) || 0; }
+function nextInvoiceNumber(...lists) {
+  let max = 0;
+  lists.forEach((l) => (l || []).forEach((i) => { max = Math.max(max, invoiceNumberValue(i.number)); }));
+  return `INV-${String(max + 1).padStart(4, "0")}`;
+}
+
 async function storageSet(key, value) {
   try {
     const { error } = await supabase.from("kv_store").upsert({ key, value });
@@ -647,9 +669,25 @@ export default function App() {
     }
     setAccounts(n); await storageSet(KEYS.accounts, n); return n;
   };
-  const persistJournal = async (n) => { setJournal(n); await storageSet(KEYS.journal, n); };
-  const persistInvoices = async (n) => { setInvoices(n); await storageSet(KEYS.invoices, n); };
-  const persistExpenses = async (n) => { setExpenses(n); await storageSet(KEYS.expenses, n); };
+  // What this screen currently shows, used as the "before" for mergeById.
+  const shownRef = React.useRef({});
+  shownRef.current = { journal, invoices, expenses, bills, incomeEntries };
+  const mergedPersist = async (key, name, setter, next) => {
+    const base = shownRef.current[name] || [];
+    const hasIds = (arr) => Array.isArray(arr) && arr.every((x) => x && x.id != null);
+    let result = next;
+    if (hasIds(base) && hasIds(next)) {
+      const fresh = await storageGet(key, null);
+      if (hasIds(fresh)) result = mergeById(base, next, fresh);
+    }
+    setter(result);
+    const ok = await storageSet(key, result);
+    if (!ok) showToast("Could not save to the server \u2014 check the internet and try again.", "error");
+    return result;
+  };
+  const persistJournal = (n) => mergedPersist(KEYS.journal, "journal", setJournal, n);
+  const persistInvoices = (n) => mergedPersist(KEYS.invoices, "invoices", setInvoices, n);
+  const persistExpenses = (n) => mergedPersist(KEYS.expenses, "expenses", setExpenses, n);
   const persistProducts = async (n) => {
     if (typeof n === "function") {
       const fresh = (await storageGet(KEYS.products, products)) || products;
@@ -666,8 +704,33 @@ export default function App() {
     showToast("Product added");
     return newProduct;
   };
-  const persistBills = async (n) => { setBills(n); await storageSet(KEYS.bills, n); };
-  const persistIncomeEntries = async (n) => { setIncomeEntries(n); await storageSet(KEYS.incomeEntries, n); };
+  const persistBills = (n) => mergedPersist(KEYS.bills, "bills", setBills, n);
+  const persistIncomeEntries = (n) => mergedPersist(KEYS.incomeEntries, "incomeEntries", setIncomeEntries, n);
+
+  // When someone comes back to this tab, pull in what others saved meanwhile.
+  useEffect(() => {
+    if (!currentUser) return;
+    let busy = false;
+    const refresh = async () => {
+      if (busy || document.visibilityState !== "visible") return;
+      busy = true;
+      try {
+        const [inv, j, exp, prod, bl, inc] = await Promise.all([
+          storageGet(KEYS.invoices, null), storageGet(KEYS.journal, null), storageGet(KEYS.expenses, null),
+          storageGet(KEYS.products, null), storageGet(KEYS.bills, null), storageGet(KEYS.incomeEntries, null),
+        ]);
+        if (Array.isArray(inv)) setInvoices(inv);
+        if (Array.isArray(j)) setJournal(j);
+        if (Array.isArray(exp)) setExpenses(exp);
+        if (Array.isArray(prod)) setProducts(prod);
+        if (Array.isArray(bl)) setBills(bl);
+        if (Array.isArray(inc)) setIncomeEntries(inc);
+      } finally { busy = false; }
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => { document.removeEventListener("visibilitychange", refresh); window.removeEventListener("focus", refresh); };
+  }, [currentUser]);
 
   const balances = useMemo(() => {
     const map = {};
@@ -838,6 +901,13 @@ export default function App() {
           <Invoices
             accounts={accounts} products={products} invoices={invoices} currentUser={currentUser} canEdit={canEditTab(currentUser, "invoices")} onQuickAddProduct={quickAddProduct}
             onAdd={async (invoice, cogsJournalEntry, qtyChanges, depositInfo) => {
+              // Someone else may have used this number already: take the next free one.
+              const serverInvoices = await storageGet(KEYS.invoices, null);
+              if (Array.isArray(serverInvoices) && serverInvoices.some((i) => i.number === invoice.number)) {
+                const freeNumber = nextInvoiceNumber(serverInvoices, invoices);
+                if (cogsJournalEntry) cogsJournalEntry = { ...cogsJournalEntry, memo: String(cogsJournalEntry.memo || "").replace(invoice.number, freeNumber) };
+                invoice = { ...invoice, number: freeNumber };
+              }
               if (qtyChanges.length) {
                 await persistProducts((fresh) => fresh.map((p) => {
                   const chg = qtyChanges.find((c) => c.productId === p.id);
@@ -1930,7 +2000,7 @@ function Invoices({ accounts, products, invoices, currentUser, canEdit, onAdd, o
       return;
     }
 
-    const number = `INV-${String(invoices.length + 1).padStart(4, "0")}`;
+    const number = nextInvoiceNumber(invoices);
     const invoice = {
       number, customer: customer.trim(), phone: phone.trim(), address: address.trim(), salesBy: salesBy.trim(), media,
       date, dueDate, items: cleanItems, subtotal, discount: discountAmt, deliveryCharge: deliveryAmt, total, note: note.trim(), payments: [], status: "unpaid",
